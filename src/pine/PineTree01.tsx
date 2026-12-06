@@ -1713,61 +1713,61 @@ function pushQuadCard(cb: CardBuilder, cfg: CardTransform): void {
 export function buildBroadFrondBouquetGeometry(): THREE.BufferGeometry {
   const cb = createCardBuilder();
 
-  // 1. Primary wide sweeping convex V-camber fan (4 tris)
+  // 1. Primary wide sweeping convex V-camber fan (4 tris) — deep 3D arch for plump bough cushions
   pushFoldedVCard(cb, {
-    offset: [0, -0.02, 0],
+    offset: [0, -0.04, 0],
     pitch: -0.04,
-    zStart: -0.16,
-    zEnd: 1.05,
-    halfWBase: 0.70,
-    halfWTip: 0.76,
-    camberY: 0.22,
-    tipDropY: -0.08,
-    aoBase: 0.72,
-    aoTip: 1.03,
+    zStart: -0.24,
+    zEnd: 1.13,
+    halfWBase: 0.83,
+    halfWTip: 0.89,
+    camberY: 0.34,
+    tipDropY: -0.14,
+    aoBase: 0.81,
+    aoTip: 1.05,
   });
 
   // 2. Raised secondary overlapping convex V-camber fan (4 tris)
   pushFoldedVCard(cb, {
-    offset: [0.02, 0.16, -0.04],
-    pitch: 0.24,
+    offset: [0.02, 0.25, -0.06],
+    pitch: 0.28,
     yaw: 0.08,
-    zStart: -0.18,
-    zEnd: 0.88,
-    halfWBase: 0.58,
-    halfWTip: 0.64,
-    camberY: 0.20,
-    tipDropY: -0.04,
-    aoBase: 0.78,
-    aoTip: 1.06,
+    zStart: -0.24,
+    zEnd: 0.98,
+    halfWBase: 0.72,
+    halfWTip: 0.78,
+    camberY: 0.30,
+    tipDropY: -0.07,
+    aoBase: 0.84,
+    aoTip: 1.07,
   });
 
-  // 3. Left diagonal vertical-volume cross-card (2 tris)
+  // 3. Left diagonal vertical-volume cross-card (2 tris) — steeper roll fills side silhouette thickness
   pushQuadCard(cb, {
-    offset: [-0.06, 0.08, 0.02],
-    pitch: 0.14,
-    yaw: -0.36,
-    roll: -0.82,
-    zStart: -0.14,
-    zEnd: 0.88,
-    halfWBase: 0.50,
-    halfWTip: 0.56,
-    aoBase: 0.70,
-    aoTip: 0.99,
+    offset: [-0.07, 0.14, 0.01],
+    pitch: 0.16,
+    yaw: -0.34,
+    roll: -1.0,
+    zStart: -0.22,
+    zEnd: 0.96,
+    halfWBase: 0.64,
+    halfWTip: 0.69,
+    aoBase: 0.8,
+    aoTip: 1.02,
   });
 
   // 4. Right diagonal vertical-volume cross-card (2 tris)
   pushQuadCard(cb, {
-    offset: [0.06, 0.07, 0.02],
-    pitch: 0.10,
-    yaw: 0.36,
-    roll: 0.82,
-    zStart: -0.14,
-    zEnd: 0.88,
-    halfWBase: 0.50,
-    halfWTip: 0.56,
-    aoBase: 0.70,
-    aoTip: 0.99,
+    offset: [0.07, 0.13, 0.01],
+    pitch: 0.12,
+    yaw: 0.34,
+    roll: 1.0,
+    zStart: -0.22,
+    zEnd: 0.96,
+    halfWBase: 0.64,
+    halfWTip: 0.69,
+    aoBase: 0.8,
+    aoTip: 1.02,
   });
 
   return finalizeCardBuilder(cb, new THREE.Vector3(0, -0.18, 0.36), 0.82, 0.42);
@@ -1783,42 +1783,42 @@ export function buildDenseTuftSprayGeometry(): THREE.BufferGeometry {
   // 1. Core arched V-camber frond (4 tris)
   pushFoldedVCard(cb, {
     offset: [0, 0.02, 0],
-    pitch: 0.06,
-    zStart: -0.18,
-    zEnd: 0.96,
-    halfWBase: 0.58,
-    halfWTip: 0.62,
-    camberY: 0.19,
-    tipDropY: -0.04,
-    aoBase: 0.74,
-    aoTip: 1.02,
+    pitch: 0.07,
+    zStart: -0.24,
+    zEnd: 1.04,
+    halfWBase: 0.71,
+    halfWTip: 0.76,
+    camberY: 0.3,
+    tipDropY: -0.09,
+    aoBase: 0.82,
+    aoTip: 1.04,
   });
 
   // 2. Opposing crossed diagonal wings (2 + 2 = 4 tris)
   pushQuadCard(cb, {
-    offset: [0, 0.06, -0.02],
-    pitch: 0.12,
+    offset: [0, 0.11, -0.03],
+    pitch: 0.14,
     yaw: 0.28,
-    roll: 0.96,
-    zStart: -0.16,
-    zEnd: 0.84,
-    halfWBase: 0.48,
-    halfWTip: 0.52,
-    aoBase: 0.70,
-    aoTip: 0.98,
+    roll: 1.06,
+    zStart: -0.22,
+    zEnd: 0.93,
+    halfWBase: 0.6,
+    halfWTip: 0.64,
+    aoBase: 0.8,
+    aoTip: 1.02,
   });
 
   pushQuadCard(cb, {
-    offset: [0, 0.06, -0.02],
-    pitch: 0.12,
+    offset: [0, 0.11, -0.03],
+    pitch: 0.14,
     yaw: -0.28,
-    roll: -0.96,
-    zStart: -0.16,
-    zEnd: 0.84,
-    halfWBase: 0.48,
-    halfWTip: 0.52,
-    aoBase: 0.70,
-    aoTip: 0.98,
+    roll: -1.06,
+    zStart: -0.22,
+    zEnd: 0.93,
+    halfWBase: 0.6,
+    halfWTip: 0.64,
+    aoBase: 0.8,
+    aoTip: 1.02,
   });
 
   return finalizeCardBuilder(cb, new THREE.Vector3(0, -0.12, 0.34), 0.84, 0.38);
@@ -1834,12 +1834,12 @@ export function buildApicalSpireClusterGeometry(): THREE.BufferGeometry {
   for (let i = 0; i < 3; i++) {
     pushQuadCard(cb, {
       roll: (i * Math.PI) / 3,
-      zStart: -0.12,
-      zEnd: 1.0,
-      halfWBase: 0.46,
-      halfWTip: 0.24,
-      aoBase: 0.78,
-      aoTip: 1.02,
+      zStart: -0.18,
+      zEnd: 1.04,
+      halfWBase: 0.56,
+      halfWTip: 0.29,
+      aoBase: 0.85,
+      aoTip: 1.04,
     });
   }
 
@@ -2291,8 +2291,8 @@ function createPineFrondTextures(anisotropy: number): {
       const taper = 0.58 + 0.48 * Math.sin(clamp(t, 0.05, 0.98) * Math.PI * 0.88);
       for (const side of [-1, 1]) {
         const splay = side * rng.range(0.42, 1.05) * (1 - t * 0.35);
-        const len = s.needleLen * taper * rng.range(0.86, 1.14);
-        const w = rng.range(10.5, 15.5); // chunky stylized under-bundle
+        const len = s.needleLen * taper * rng.range(0.92, 1.18);
+        const w = rng.range(12.2, 17.8); // plump stylized under-bundle for lush cohesive core volume
         const bend = side * rng.range(-7, 4);
         drawStylizedNeedle(
           ctx,
@@ -2303,8 +2303,8 @@ function createPineFrondTextures(anisotropy: number): {
           len,
           w,
           bend,
-          'rgb(72, 102, 68)',
-          'rgb(106, 142, 92)',
+          'rgb(96, 138, 84)',
+          'rgb(132, 178, 108)',
           0.34 + t * 0.14,
         );
       }
@@ -2318,11 +2318,11 @@ function createPineFrondTextures(anisotropy: number): {
         tip.x,
         tip.y,
         tip.a + k * 0.22 + rng.range(-0.06, 0.06),
-        s.needleLen * rng.range(0.62, 0.86),
-        rng.range(9, 13),
+        s.needleLen * rng.range(0.66, 0.90),
+        rng.range(10.5, 14.8),
         k * -1.2,
-        'rgb(82, 114, 74)',
-        'rgb(118, 154, 100)',
+        'rgb(104, 148, 88)',
+        'rgb(142, 188, 114)',
         0.44,
       );
     }
@@ -2350,8 +2350,8 @@ function createPineFrondTextures(anisotropy: number): {
       const taper = 0.54 + 0.50 * Math.sin(clamp(t, 0.04, 0.99) * Math.PI * 0.9);
       for (const side of [-1, 1]) {
         const splay = side * rng.range(0.28, 0.94) * (1 - t * 0.36);
-        const len = s.needleLen * taper * rng.range(0.76, 1.12);
-        const w = rng.range(6.2, 9.8);
+        const len = s.needleLen * taper * rng.range(0.80, 1.15);
+        const w = rng.range(7.0, 10.8);
         const bend = side * rng.range(-8.5, 3.0);
         const vShift = rng.int(-10, 12);
         drawStylizedNeedle(
@@ -2363,8 +2363,8 @@ function createPineFrondTextures(anisotropy: number): {
           len,
           w,
           bend,
-          `rgb(${108 + vShift}, ${144 + vShift}, ${94 + Math.round(vShift * 0.6)})`,
-          `rgb(${156 + vShift}, ${194 + vShift}, ${126 + Math.round(vShift * 0.6)})`,
+          `rgb(${126 + vShift}, ${168 + vShift}, ${104 + Math.round(vShift * 0.55)})`,
+          `rgb(${168 + vShift}, ${212 + vShift}, ${132 + Math.round(vShift * 0.55)})`,
           0.58 + t * 0.18 + rng.range(-0.04, 0.04),
         );
       }
@@ -2380,10 +2380,10 @@ function createPineFrondTextures(anisotropy: number): {
       const taper = 0.48 + 0.52 * Math.sin(t * Math.PI * 0.92);
       const side = i % 2 === 0 ? 1 : -1;
       const splay = side * rng.range(0.14, 0.68) * (1 - t * 0.42);
-      const len = s.needleLen * taper * rng.range(0.62, 0.98);
-      const w = rng.range(4.2, 6.8);
+      const len = s.needleLen * taper * rng.range(0.66, 1.02);
+      const w = rng.range(4.8, 7.4);
       const bend = side * rng.range(-6.5, 2.0);
-      const bright = Math.round(t * 28 + rng.range(-8, 12));
+      const bright = Math.round(t * 26 + rng.range(-8, 12));
       drawStylizedNeedle(
         ctx,
         hCtx,
@@ -2393,8 +2393,8 @@ function createPineFrondTextures(anisotropy: number): {
         len,
         w,
         bend,
-        `rgb(${144 + bright}, ${182 + bright}, ${116 + Math.round(bright * 0.5)})`,
-        `rgb(${clamp(192 + bright, 0, 245)}, ${clamp(224 + bright, 0, 252)}, ${clamp(152 + Math.round(bright * 0.5), 0, 210)})`,
+        `rgb(${152 + bright}, ${196 + bright}, ${120 + Math.round(bright * 0.48)})`,
+        `rgb(${clamp(196 + bright, 0, 242)}, ${clamp(232 + bright, 0, 252)}, ${clamp(154 + Math.round(bright * 0.48), 0, 206)})`,
         0.78 + t * 0.2,
       );
     }
@@ -2402,7 +2402,7 @@ function createPineFrondTextures(anisotropy: number): {
     // Bright feathery apical rosette needles at tip of every shoot
     const tip = sampleShoot(s, 0.96);
     for (let k = -4; k <= 4; k++) {
-      const len = s.needleLen * rng.range(0.56, 0.88) * (1 - Math.abs(k) * 0.06);
+      const len = s.needleLen * rng.range(0.58, 0.90) * (1 - Math.abs(k) * 0.06);
       drawStylizedNeedle(
         ctx,
         hCtx,
@@ -2410,10 +2410,10 @@ function createPineFrondTextures(anisotropy: number): {
         tip.y,
         tip.a + k * 0.19 + rng.range(-0.05, 0.05),
         len,
-        rng.range(4.2, 6.4),
+        rng.range(4.6, 7.0),
         k * -1.4,
-        'rgb(154, 192, 122)',
-        'rgb(214, 240, 168)',
+        'rgb(160, 204, 126)',
+        'rgb(212, 244, 164)',
         0.88 + rng.range(0, 0.12),
       );
     }
@@ -2421,7 +2421,7 @@ function createPineFrondTextures(anisotropy: number): {
 
   // Clean subtle crisp edge alpha & dilate RGB to kill mipmap haloing
   const img = ctx.getImageData(0, 0, size, size);
-  bleedAlphaEdges(img, 14, [110, 144, 94]);
+  bleedAlphaEdges(img, 14, [126, 166, 102]);
   ctx.putImageData(img, 0, 0);
 
   // Extract height & build normal + roughness maps
@@ -2582,24 +2582,27 @@ function enhanceFoliageShader(
       .replace(
         '#include <lights_fragment_end>',
         `#include <lights_fragment_end>
-        // Soft sunlit subsurface translucency + HDR linear sunlit highlight headroom
+        // Soft sunlit subsurface translucency + green canopy bounce (prevents blackish shadow crush without white wash)
         if (uSssStrength > 0.001 || uHdrBoost > 0.001) {
           vec3 pineViewDir = normalize(cameraPosition - vPineWorldPos);
           vec3 pineViewSun = (viewMatrix * vec4(uSunDir, 0.0)).xyz;
           vec3 pineNorm = normalize(vNormal);
+          float ndl = dot(pineNorm, pineViewSun);
           float backScatter = pow(clamp(dot(-uSunDir, pineViewDir), 0.0, 1.0), 2.8);
           float heightExposure = smoothstep(10.5, 34.0, vPineWorldPos.y);
           float radialExposure = smoothstep(0.6, 5.2, length(vPineWorldPos.xz));
-          float exposureMask = 0.45 + 0.55 * max(heightExposure, radialExposure);
-          float wrapLight = clamp((dot(pineNorm, pineViewSun) + 0.45) / 1.45, 0.0, 1.0);
-          reflectedLight.directDiffuse += diffuseColor.rgb * uSssColor * (backScatter * 0.48 + wrapLight * 0.16) * exposureMask * uSssStrength;
+          float exposureMask = 0.50 + 0.50 * max(heightExposure, radialExposure);
+          float wrapLight = clamp((ndl + 0.52) / 1.52, 0.0, 1.0);
+          float thinTrans = clamp(-ndl, 0.0, 1.0) * 0.24;
+          reflectedLight.directDiffuse += diffuseColor.rgb * uSssColor * (backScatter * 0.44 + wrapLight * 0.20 + thinTrans) * exposureMask * uSssStrength;
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.08, 0.22, 0.08) * exposureMask * min(uSssStrength, 0.85);
           // In HDR mode, lift sunlit needle crowns with warm sunlit pine radiance (avoids frosty white wash)
-          float sunRim = pow(clamp(dot(pineNorm, pineViewSun), 0.0, 1.0), 2.4) * (0.35 + 0.65 * heightExposure);
+          float sunRim = pow(clamp(ndl, 0.0, 1.0), 2.4) * (0.35 + 0.65 * heightExposure);
           reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.76, 1.08, 0.42) * sunRim * uHdrBoost;
         }`,
       );
   };
-  material.customProgramCacheKey = () => 'pine-foliage-sss-v3-dynamic';
+  material.customProgramCacheKey = () => 'pine-foliage-sss-v4-dynamic';
 }
 
 /**
@@ -2637,7 +2640,7 @@ export function createPineMaterials(textures: PineTextureSet): PineMaterialSet {
 
   const foliageUniforms: FoliageShaderUniforms = {
     uSunDir: { value: new THREE.Vector3(30, 52, 26).normalize() },
-    uSssColor: { value: new THREE.Color('#6ca848') },
+    uSssColor: { value: new THREE.Color('#72b84c') },
     uSssStrength: { value: 0.32 },
     uHdrBoost: { value: 0.0 },
   };
@@ -2687,12 +2690,12 @@ export interface BuiltPineTree {
 }
 
 // Curated ultra-realistic stylized conifer palette (multiplied with bright-normalized needle texture!)
-const COL_DEEP_SHADOW = new THREE.Color('#193a24'); // Rich deep forest pine shadow green
-const COL_MID_FOREST = new THREE.Color('#2a5934'); // Lush mature mountain pine green
-const COL_SUNLIT_PINE = new THREE.Color('#3f7841'); // Warm sunlit pine green
-const COL_FRESH_TIP = new THREE.Color('#538c49'); // Subtle natural lighter-green highlight
-const COL_COOL_SPRUCE = new THREE.Color('#1e4a36'); // Subtle blue-spruce cool shadow shift
-const COL_WARM_OLIVE = new THREE.Color('#487539'); // Subtle warm olive-pine sun shift
+const COL_DEEP_SHADOW = new THREE.Color('#265b33'); // Rich deep forest pine shadow green (never crushed black)
+const COL_MID_FOREST = new THREE.Color('#377a40'); // Healthy mature mountain pine green
+const COL_SUNLIT_PINE = new THREE.Color('#4f964a'); // Natural sunlit pine green
+const COL_FRESH_TIP = new THREE.Color('#65ac52'); // Fresh vibrant needle highlight
+const COL_COOL_SPRUCE = new THREE.Color('#2a6946'); // Subtle blue-spruce cool shadow shift
+const COL_WARM_OLIVE = new THREE.Color('#5a9142'); // Subtle warm olive-pine sun shift
 
 function computeFoliageInstanceColor(p: FoliagePlacement, target: THREE.Color): THREE.Color {
   const s = clamp(p.sunBias, 0, 1);
@@ -2707,7 +2710,7 @@ function computeFoliageInstanceColor(p: FoliagePlacement, target: THREE.Color): 
 
   // Darken deep inner trunk-veiling sprays slightly for rich volumetric interior depth
   if (p.radialT < 0.16) {
-    target.multiplyScalar(0.84);
+    target.multiplyScalar(0.9);
   }
 
   // Subtle organic hue variation across adjacent clusters

@@ -5,13 +5,23 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
-import type { BuiltPineTree } from './PineTree01';
+import type {
+  PineLodAsset,
+  PineTierMetrics,
+  SharedPineLodMaterials,
+} from '../graphics/pineLodBuilder';
 import {
+  recommendGraphicsPreset,
   resolveRenderConfig,
+  type AmbientOcclusionTier,
+  type AutoPresetRecommendation,
   type DeviceRenderCapabilities,
+  type FoliageStyleTier,
   type GraphicsPresetId,
+  type LightingQualityTier,
+  type ReflectionQualityTier,
   type ResolvedRenderConfig,
-} from './graphicsSettings';
+} from '../graphics/qualityConfig';
 
 export interface PineLightRig {
   hemiLight: THREE.HemisphereLight;
@@ -22,6 +32,29 @@ export interface PineLightRig {
 
 export interface LiveRenderSnapshot {
   preset: GraphicsPresetId;
+  /** Active decoupled geometry LOD tier (never altered by HDR toggle). */
+  lodTier: GraphicsPresetId;
+  foliageStyle: FoliageStyleTier;
+  usesOriginalSourceGeometry: boolean;
+  /** Active visible triangle count and draw calls across visible Pine Tree assets. */
+  activeTriangles: number;
+  activeDrawCalls: number;
+  /** Per-tree active LOD tiers (supports future/live distance-based LOD). */
+  perTreeLodTiers: Record<string, GraphicsPresetId>;
+  /** Full 5-tier polygon metrics for the primary reference tree (PineTree01). */
+  referenceLodMetrics: Record<GraphicsPresetId, PineTierMetrics>;
+  /** Estimated GPU memory footprints in bytes. */
+  estimatedActiveGeometryBytes: number;
+  estimatedPooledGeometryBytes: number;
+  estimatedSourceTextureBytes: number;
+  estimatedSharedLodTextureBytes: number;
+  /** Centralized rendering quality tiers. */
+  lightingQuality: LightingQualityTier;
+  ambientOcclusion: AmbientOcclusionTier;
+  reflectionQuality: ReflectionQualityTier;
+  viewDistanceMeters: number;
+  environmentDetail: number;
+  /** Independent HDR state. */
   hdrRequested: boolean;
   hdrActive: boolean;
   usingHalfFloatBuffer: boolean;
@@ -61,6 +94,18 @@ export interface LiveRenderSnapshot {
   rimLightIntensity: number;
   environmentIntensity: number;
   drawingBufferColorSpace: string;
+  /** Measured last draw duration on CPU timeline (ms). */
+  lastRenderMs: number;
+  /** Latest Three.js renderer.info counters from the most recent draw call. */
+  rendererInfo: {
+    calls: number;
+    triangles: number;
+    geometries: number;
+    textures: number;
+  };
+  /** Optional Auto-mode hardware recommendation (never overrides manual selection). */
+  autoRecommendation: AutoPresetRecommendation;
+  /** Stable UUIDs proving zero geometry regeneration when switching presets or HDR. */
   geometryUuids: string[];
   capabilities: DeviceRenderCapabilities;
 }
@@ -111,7 +156,6 @@ const PineFinishShader = {
       }
 
       if (abs(uContrast - 1.0) > 0.001) {
-        // Gentle filmic S-curve contrast around natural mid-tone pivot
         col = clamp((col - 0.46) * uContrast + 0.46, 0.0, 1.0);
       }
 
@@ -120,7 +164,6 @@ const PineFinishShader = {
         float maxC = max(col.r, max(col.g, col.b));
         float minC = min(col.r, min(col.g, col.b));
         float sat = maxC - minC;
-        // Boost softly-saturated organic greens/browns without shifting neutral grey backdrop
         float mask = smoothstep(0.04, 0.22, sat) * (1.0 - sat * 0.55);
         col = clamp(mix(vec3(luma), col, 1.0 + uVibrance * mask), 0.0, 1.0);
       }
@@ -132,7 +175,7 @@ const PineFinishShader = {
         col *= vig;
       }
 
-      gl_FragColor = vec4(col, base.a);
+      gl_FragColor = vec4(col, 1.0);
     }
   `,
 };
@@ -143,8 +186,8 @@ function clearGlErrors(gl: WebGLRenderingContext | WebGL2RenderingContext): void
 }
 
 /**
- * Tests whether RGBA16F (16-bit HalfFloat) offscreen framebuffer rendering is truly
- * complete on the active GPU/driver, plus checks safe MSAA sample limits for SDR & HDR.
+ * Probes actual WebGL GPU features, framebuffer precision, MSAA limits, RAM,
+ * and unmasked renderer string without conflating CPU core count with GPU power.
  */
 export function probeRenderCapabilities(
   renderer: THREE.WebGLRenderer,
@@ -156,12 +199,27 @@ export function probeRenderCapabilities(
   const maxRenderbufferSize = Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || maxTextureSize);
   const maxAnisotropy = Math.max(1, renderer.capabilities.getMaxAnisotropy() || 1);
 
+  let gpuRenderer = '';
+  try {
+    const debugExt = gl.getExtension('WEBGL_debug_renderer_info');
+    gpuRenderer = String(
+      gl.getParameter(debugExt ? debugExt.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? '',
+    );
+  } catch {
+    gpuRenderer = '';
+  }
+
   const nav = navigator as Navigator & { deviceMemory?: number };
+  const deviceMemoryGB = typeof nav.deviceMemory === 'number' ? nav.deviceMemory : undefined;
+  const hardwareConcurrency =
+    typeof navigator.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : undefined;
   const ua = navigator.userAgent || '';
   const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
-  const lowMem = typeof nav.deviceMemory === 'number' && nav.deviceMemory <= 4;
-  const lowCores = typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency <= 4;
-  const isLowEndMobile = isMobileUa && (lowMem || lowCores || maxTextureSize <= 4096);
+  const lowMem = typeof deviceMemoryGB === 'number' && deviceMemoryGB <= 4;
+  const isBudgetGpu = /mali-g31|mali-g52|mali-t|adreno.*(3\d\d|4\d\d|50\d|51\d|610)|powervr ge8/i.test(
+    gpuRenderer,
+  );
+  const isLowEndMobile = isMobileUa && (lowMem || isBudgetGpu || maxTextureSize <= 4096);
 
   let supportsHalfFloatRT = false;
   let maxSamplesSdr = 0;
@@ -171,7 +229,6 @@ export function probeRenderCapabilities(
     const gl2 = gl as WebGL2RenderingContext;
     const rawMaxSamples = Math.min(8, Number(gl2.getParameter(gl2.MAX_SAMPLES) || 0));
 
-    // Probe 8-bit SDR MSAA renderbuffer completeness
     if (rawMaxSamples >= 2) {
       for (const candidate of [rawMaxSamples, 4, 2]) {
         if (candidate > rawMaxSamples || candidate < 2) continue;
@@ -187,18 +244,17 @@ export function probeRenderCapabilities(
             break;
           }
         } catch {
-          // Graceful fallback to lower sample count
+          // Fallback to lower sample count
         } finally {
           gl2.bindFramebuffer(gl2.FRAMEBUFFER, null);
           gl2.bindRenderbuffer(gl2.RENDERBUFFER, null);
           if (fb) gl2.deleteFramebuffer(fb);
           if (rb) gl2.deleteRenderbuffer(rb);
-          clearGlErrors(gl2);
+          clearGlErrors(gl);
         }
       }
     }
 
-    // Request half-float / float color buffer extensions (required for RGBA16F FBO rendering)
     const extFloat = gl2.getExtension('EXT_color_buffer_float');
     const extHalfFloat = gl2.getExtension('EXT_color_buffer_half_float');
     if (extFloat || extHalfFloat) {
@@ -220,10 +276,9 @@ export function probeRenderCapabilities(
         gl2.bindTexture(gl2.TEXTURE_2D, null);
         if (fb) gl2.deleteFramebuffer(fb);
         if (tex) gl2.deleteTexture(tex);
-        clearGlErrors(gl2);
+        clearGlErrors(gl);
       }
 
-      // Probe multisampled RGBA16F renderbuffer completeness
       if (supportsHalfFloatRT && rawMaxSamples >= 2) {
         for (const candidate of [Math.min(rawMaxSamples, 4), 2]) {
           if (candidate > rawMaxSamples || candidate < 2) continue;
@@ -245,13 +300,12 @@ export function probeRenderCapabilities(
             gl2.bindRenderbuffer(gl2.RENDERBUFFER, null);
             if (mfb) gl2.deleteFramebuffer(mfb);
             if (mrb) gl2.deleteRenderbuffer(mrb);
-            clearGlErrors(gl2);
+            clearGlErrors(gl);
           }
         }
       }
     }
   } else {
-    // WebGL1 fallback probe for OES_texture_half_float + EXT_color_buffer_half_float
     const extHalfTex = gl.getExtension('OES_texture_half_float');
     const extHalfBuf = gl.getExtension('EXT_color_buffer_half_float');
     if (extHalfTex && extHalfBuf) {
@@ -308,42 +362,14 @@ export function probeRenderCapabilities(
     supportsHalfFloatRT,
     supportsDisplayHdr,
     supportsDisplayP3,
+    deviceMemoryGB,
+    hardwareConcurrency,
+    gpuRenderer,
   };
-}
-
-/**
- * Creates a clean downsampled copy of an existing procedural CanvasTexture (used for SD tier)
- * without regenerating or mutating the tree's original high-resolution procedural textures.
- */
-function createDownsampledTexture(
-  source: THREE.CanvasTexture,
-  size: number,
-  tileable: boolean,
-): THREE.CanvasTexture {
-  const srcImage = source.image as HTMLCanvasElement;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'medium';
-  ctx.drawImage(srcImage, 0, 0, size, size);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = tileable ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
-  tex.wrapT = tileable ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
-  tex.generateMipmaps = false;
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = 1;
-  tex.needsUpdate = true;
-  return tex;
 }
 
 function shadowTypeLabel(enabled: boolean, type: THREE.ShadowMapType): string {
   if (!enabled) return 'OFF';
-  if (type === THREE.PCFSoftShadowMap) return 'PCFSoftShadowMap';
   if (type === THREE.PCFShadowMap) return 'PCFShadowMap';
   if (type === THREE.BasicShadowMap) return 'BasicShadowMap';
   return 'Other';
@@ -357,8 +383,9 @@ function toneMappingLabel(tm: THREE.ToneMapping): string {
 }
 
 /**
- * Manages live Graphics Quality preset updates and independent HDR post-processing
- * for an already-built Pine Tree — NEVER regenerates procedural geometry.
+ * Manages live WILD RISE Graphics Quality preset updates, decoupled 5-tier Geometry LOD switching,
+ * and strictly independent HDR post-processing across all PineTree LOD assets —
+ * NEVER regenerates procedural geometry when switching presets or toggling HDR.
  */
 export class PineRenderPipeline {
   readonly capabilities: DeviceRenderCapabilities;
@@ -366,16 +393,14 @@ export class PineRenderPipeline {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly pine: BuiltPineTree;
+  private readonly assets: PineLodAsset[];
+  private readonly sharedMats: SharedPineLodMaterials;
   private readonly lights: PineLightRig;
 
   private viewportWidth: number;
   private viewportHeight: number;
   private currentConfig: ResolvedRenderConfig | null = null;
-
-  // Lazy-created 256px downsampled albedo textures for SD tier
-  private sdBarkMap: THREE.CanvasTexture | null = null;
-  private sdFrondMap: THREE.CanvasTexture | null = null;
+  private lastRenderMs = 0;
 
   // Managed EffectComposer state
   private composer: EffectComposer | null = null;
@@ -389,14 +414,14 @@ export class PineRenderPipeline {
   private composerSamples = -1;
   private composerFailed = false;
 
-  // Reusable scratch vector
   private readonly _bufSize = new THREE.Vector2();
 
   constructor(
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
-    pine: BuiltPineTree,
+    assets: PineLodAsset[],
+    sharedMats: SharedPineLodMaterials,
     lights: PineLightRig,
     viewportWidth: number,
     viewportHeight: number,
@@ -405,11 +430,41 @@ export class PineRenderPipeline {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
-    this.pine = pine;
+    this.assets = assets;
+    this.sharedMats = sharedMats;
     this.lights = lights;
     this.viewportWidth = Math.max(1, viewportWidth);
     this.viewportHeight = Math.max(1, viewportHeight);
     this.capabilities = probeRenderCapabilities(renderer, isSoftwareGl);
+  }
+
+  recommendPreset(): AutoPresetRecommendation {
+    return recommendGraphicsPreset(this.capabilities, {
+      averageFrameTimeMs: this.lastRenderMs > 0 ? this.lastRenderMs : undefined,
+    });
+  }
+
+  setShadowFrustumMode(mode: 'all' | 'single'): void {
+    const cam = this.lights.keyLight.shadow.camera;
+    if (mode === 'all') {
+      cam.near = 6;
+      cam.far = 175;
+      cam.left = -46;
+      cam.right = 46;
+      cam.top = 34;
+      cam.bottom = -34;
+    } else {
+      cam.near = 10;
+      cam.far = 112;
+      cam.left = -14;
+      cam.right = 14;
+      cam.top = 23;
+      cam.bottom = -23;
+    }
+    cam.updateProjectionMatrix();
+    if (this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
   }
 
   private ensureComposer(cfg: ResolvedRenderConfig): void {
@@ -438,7 +493,7 @@ export class PineRenderPipeline {
           stencilBuffer: false,
           samples: desiredSamples,
         });
-        rt.texture.name = cfg.usingHalfFloatBuffer ? 'PineHDRTarget_FP16' : 'PineSDRTarget_U8';
+        rt.texture.name = cfg.usingHalfFloatBuffer ? 'WildRiseHDR_FP16' : 'WildRiseSDR_U8';
 
         const composer = new EffectComposer(this.renderer, rt);
         composer.setPixelRatio(cfg.effectivePixelRatio);
@@ -487,7 +542,6 @@ export class PineRenderPipeline {
       this.composer.setSize(this.viewportWidth, this.viewportHeight);
     }
 
-    // Update live pass uniforms
     this.renderer.getDrawingBufferSize(this._bufSize);
     const bw = Math.max(1, this._bufSize.x);
     const bh = Math.max(1, this._bufSize.y);
@@ -523,8 +577,14 @@ export class PineRenderPipeline {
     }
   }
 
+  private applyGeometryLodTier(cfg: ResolvedRenderConfig): void {
+    const tier = cfg.geometry.lodTier;
+    for (const asset of this.assets) {
+      asset.setActiveTier(tier);
+    }
+  }
+
   private applyTextureTier(cfg: ResolvedRenderConfig): void {
-    const { textures, materials } = this.pine;
     const minFilter =
       cfg.textureFilter === 'bilinear'
         ? THREE.LinearFilter
@@ -532,16 +592,27 @@ export class PineRenderPipeline {
           ? THREE.LinearMipmapNearestFilter
           : THREE.LinearMipmapLinearFilter;
 
-    if (cfg.textureResolution === 256) {
-      if (!this.sdBarkMap) {
-        this.sdBarkMap = createDownsampledTexture(textures.barkMap, 256, true);
-      }
-      if (!this.sdFrondMap) {
-        this.sdFrondMap = createDownsampledTexture(textures.frondMap, 256, false);
-      }
-      materials.bark.map = this.sdBarkMap;
-      materials.frond.map = this.sdFrondMap;
-    } else {
+    // Shared HD stylized 512x512 painted maps (kept crisp with clean filtering — never blurry!)
+    const hdMaps = [
+      this.sharedMats.hdTextures.barkMap,
+      this.sharedMats.hdTextures.barkNormal,
+      this.sharedMats.hdTextures.barkRoughness,
+      this.sharedMats.hdTextures.frondMap,
+      this.sharedMats.hdTextures.frondNormal,
+      this.sharedMats.hdTextures.frondRoughness,
+    ];
+    for (const tex of hdMaps) {
+      const changed = tex.minFilter !== minFilter || tex.anisotropy !== cfg.anisotropy;
+      tex.generateMipmaps = true;
+      tex.minFilter = minFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.anisotropy = cfg.anisotropy;
+      if (changed) tex.needsUpdate = true;
+    }
+
+    // Source high-detail PBR maps used by FHD, QHD, and UHD (QHD/UHD preserved verbatim!)
+    for (const asset of this.assets) {
+      const { textures, materials } = asset.source;
       materials.bark.map = textures.barkMap;
       materials.frond.map = textures.frondMap;
 
@@ -566,23 +637,29 @@ export class PineRenderPipeline {
 
   private applyShadowTier(cfg: ResolvedRenderConfig): boolean {
     const { keyLight } = this.lights;
-    const { trunk, branches, foliage } = this.pine.meshes;
 
     const prevEnabled = this.renderer.shadowMap.enabled;
     const prevType = this.renderer.shadowMap.type;
-    // Three.js r187 removed PCFSoftShadowMap; PCFShadowMap supports variable-radius soft filtering natively
+    // Three.js r187 PCFShadowMap natively supports variable-radius soft shadow filtering
     const nextType = THREE.PCFShadowMap;
+
+    const uniqueTierKeys: readonly GraphicsPresetId[] = ['SD', 'HD', 'FHD', 'QHD'];
 
     if (!cfg.shadowsEnabled) {
       this.renderer.shadowMap.enabled = false;
       keyLight.castShadow = false;
-      trunk.castShadow = false;
-      trunk.receiveShadow = false;
-      branches.castShadow = false;
-      branches.receiveShadow = false;
-      for (const fm of foliage) {
-        fm.castShadow = false;
-        fm.receiveShadow = false;
+      for (const asset of this.assets) {
+        for (const k of uniqueTierKeys) {
+          const t = asset.tiers[k];
+          t.trunk.castShadow = false;
+          t.trunk.receiveShadow = false;
+          t.branches.castShadow = false;
+          t.branches.receiveShadow = false;
+          for (const fm of t.foliage) {
+            fm.castShadow = false;
+            fm.receiveShadow = false;
+          }
+        }
       }
       if (keyLight.shadow.map) {
         keyLight.shadow.map.dispose();
@@ -594,13 +671,18 @@ export class PineRenderPipeline {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = nextType;
     keyLight.castShadow = true;
-    trunk.castShadow = true;
-    trunk.receiveShadow = true;
-    branches.castShadow = true;
-    branches.receiveShadow = true;
-    for (const fm of foliage) {
-      fm.castShadow = cfg.foliageCastShadow;
-      fm.receiveShadow = true;
+    for (const asset of this.assets) {
+      for (const k of uniqueTierKeys) {
+        const t = asset.tiers[k];
+        t.trunk.castShadow = true;
+        t.trunk.receiveShadow = true;
+        t.branches.castShadow = true;
+        t.branches.receiveShadow = true;
+        for (const fm of t.foliage) {
+          fm.castShadow = cfg.foliageCastShadow;
+          fm.receiveShadow = true;
+        }
+      }
     }
 
     const sizeChanged =
@@ -621,45 +703,94 @@ export class PineRenderPipeline {
   }
 
   private applyMaterialAndShaderTier(cfg: ResolvedRenderConfig, shadowShaderChanged: boolean): void {
-    const { materials, textures } = this.pine;
-    const { bark, frond } = materials;
+    // Bind scene.environment directly on each material so Three.js r187 respects
+    // per-material envMapIntensity instead of overwriting the uniform with scene.environmentIntensity.
+    const envTex = this.scene.environment;
 
-    // Bark material: toggle normal/roughness maps cleanly; recompile only when map presence flips
-    const nextBarkNormal = cfg.barkNormalEnabled ? textures.barkNormal : null;
-    const nextBarkRough = cfg.barkRoughnessEnabled ? textures.barkRoughness : null;
-    const barkStructureChanged =
+    // 1. SD clean opaque cartoon materials (flat-shaded angular shapes, zero blur)
+    const sdBarkChanged = shadowShaderChanged || this.sharedMats.sdBark.envMap !== envTex;
+    const sdFoliageChanged = shadowShaderChanged || this.sharedMats.sdFoliage.envMap !== envTex;
+    this.sharedMats.sdBark.envMap = envTex;
+    this.sharedMats.sdBark.envMapIntensity = cfg.hdrActive ? 0.24 : 0.18;
+    this.sharedMats.sdFoliage.envMap = envTex;
+    this.sharedMats.sdFoliage.envMapIntensity = cfg.hdrActive ? 0.16 : 0.14;
+    if (sdBarkChanged) this.sharedMats.sdBark.needsUpdate = true;
+    if (sdFoliageChanged) this.sharedMats.sdFoliage.needsUpdate = true;
+
+    // 2. HD smooth stylized-natural painted materials (with drawn leaf rib lines)
+    const { hdBark, hdFrond, hdTextures } = this.sharedMats;
+    const hdBarkChanged =
       shadowShaderChanged ||
-      (bark.normalMap !== null) !== (nextBarkNormal !== null) ||
-      (bark.roughnessMap !== null) !== (nextBarkRough !== null);
+      hdBark.envMap !== envTex ||
+      (hdBark.normalMap !== null) !== cfg.barkNormalEnabled ||
+      (hdBark.roughnessMap !== null) !== cfg.barkRoughnessEnabled;
+    hdBark.envMap = envTex;
+    hdBark.normalMap = cfg.barkNormalEnabled ? hdTextures.barkNormal : null;
+    hdBark.normalScale.set(cfg.barkNormalScale, cfg.barkNormalScale);
+    hdBark.roughnessMap = cfg.barkRoughnessEnabled ? hdTextures.barkRoughness : null;
+    hdBark.roughness = cfg.barkRoughnessEnabled ? 1.0 : 0.90;
+    hdBark.envMapIntensity = cfg.hdrActive ? 0.32 : 0.26;
+    if (hdBarkChanged) hdBark.needsUpdate = true;
 
-    bark.normalMap = nextBarkNormal;
-    bark.normalScale.set(cfg.barkNormalScale, cfg.barkNormalScale);
-    bark.roughnessMap = nextBarkRough;
-    bark.roughness = cfg.barkRoughnessEnabled ? 1.0 : 0.90;
-    bark.envMapIntensity = cfg.hdrActive ? 0.36 : cfg.barkNormalEnabled ? 0.30 : 0.18;
-    if (barkStructureChanged) bark.needsUpdate = true;
-
-    // Foliage material: toggle normal/roughness & alphaToCoverage cleanly
-    const nextFrondNormal = cfg.foliageNormalEnabled ? textures.frondNormal : null;
-    const nextFrondRough = cfg.foliageRoughnessEnabled ? textures.frondRoughness : null;
-    const frondStructureChanged =
+    const hdFrondChanged =
       shadowShaderChanged ||
-      (frond.normalMap !== null) !== (nextFrondNormal !== null) ||
-      (frond.roughnessMap !== null) !== (nextFrondRough !== null) ||
-      frond.alphaToCoverage !== cfg.foliageAlphaToCoverage;
+      hdFrond.envMap !== envTex ||
+      (hdFrond.normalMap !== null) !== cfg.foliageNormalEnabled ||
+      (hdFrond.roughnessMap !== null) !== cfg.foliageRoughnessEnabled ||
+      hdFrond.alphaToCoverage !== cfg.foliageAlphaToCoverage;
+    hdFrond.envMap = envTex;
+    hdFrond.normalMap = cfg.foliageNormalEnabled ? hdTextures.frondNormal : null;
+    hdFrond.normalScale.set(cfg.foliageNormalScale, cfg.foliageNormalScale);
+    hdFrond.roughnessMap = cfg.foliageRoughnessEnabled ? hdTextures.frondRoughness : null;
+    hdFrond.roughness = cfg.foliageRoughnessEnabled ? 1.0 : 0.82;
+    hdFrond.alphaTest = Math.max(0.36, cfg.foliageAlphaTest);
+    hdFrond.alphaToCoverage = cfg.foliageAlphaToCoverage;
+    hdFrond.envMapIntensity = cfg.hdrActive ? 0.14 : 0.16;
+    if (hdFrondChanged) hdFrond.needsUpdate = true;
+    this.sharedMats.setHdFoliageShaderParams(cfg.foliageSssStrength, cfg.hdrShaderBoost);
 
-    frond.normalMap = nextFrondNormal;
-    frond.normalScale.set(cfg.foliageNormalScale, cfg.foliageNormalScale);
-    frond.roughnessMap = nextFrondRough;
-    frond.roughness = cfg.foliageRoughnessEnabled ? 1.0 : 0.84;
-    frond.alphaTest = cfg.foliageAlphaTest;
-    frond.alphaToCoverage = cfg.foliageAlphaToCoverage;
-    // Keep dielectric IBL reflection restrained on DoubleSide pine needles so HDR stays rich emerald (not frosty white)
-    frond.envMapIntensity = cfg.hdrActive ? 0.14 : cfg.foliageNormalEnabled ? 0.16 : 0.12;
-    if (frondStructureChanged) frond.needsUpdate = true;
+    // 3. Source PBR materials (used by FHD, QHD, and UHD — exact original reference values!)
+    for (const asset of this.assets) {
+      const { materials, textures } = asset.source;
+      const { bark, frond } = materials;
 
-    // Update custom GLSL SSS & HDR highlight boost uniforms live (zero shader recompile!)
-    materials.setFoliageShaderParams(cfg.foliageSssStrength, cfg.hdrShaderBoost);
+      const nextBarkNormal = cfg.barkNormalEnabled ? textures.barkNormal : null;
+      const nextBarkRough = cfg.barkRoughnessEnabled ? textures.barkRoughness : null;
+      const barkStructureChanged =
+        shadowShaderChanged ||
+        bark.envMap !== envTex ||
+        (bark.normalMap !== null) !== (nextBarkNormal !== null) ||
+        (bark.roughnessMap !== null) !== (nextBarkRough !== null);
+
+      bark.envMap = envTex;
+      bark.normalMap = nextBarkNormal;
+      bark.normalScale.set(cfg.barkNormalScale, cfg.barkNormalScale);
+      bark.roughnessMap = nextBarkRough;
+      bark.roughness = cfg.barkRoughnessEnabled ? 1.0 : 0.90;
+      bark.envMapIntensity = cfg.hdrActive ? 0.36 : cfg.barkNormalEnabled ? 0.30 : 0.18;
+      if (barkStructureChanged) bark.needsUpdate = true;
+
+      const nextFrondNormal = cfg.foliageNormalEnabled ? textures.frondNormal : null;
+      const nextFrondRough = cfg.foliageRoughnessEnabled ? textures.frondRoughness : null;
+      const frondStructureChanged =
+        shadowShaderChanged ||
+        frond.envMap !== envTex ||
+        (frond.normalMap !== null) !== (nextFrondNormal !== null) ||
+        (frond.roughnessMap !== null) !== (nextFrondRough !== null) ||
+        frond.alphaToCoverage !== cfg.foliageAlphaToCoverage;
+
+      frond.envMap = envTex;
+      frond.normalMap = nextFrondNormal;
+      frond.normalScale.set(cfg.foliageNormalScale, cfg.foliageNormalScale);
+      frond.roughnessMap = nextFrondRough;
+      frond.roughness = cfg.foliageRoughnessEnabled ? 1.0 : 0.84;
+      frond.alphaTest = cfg.foliageAlphaTest > 0 ? cfg.foliageAlphaTest : 0.42;
+      frond.alphaToCoverage = cfg.foliageAlphaToCoverage;
+      frond.envMapIntensity = cfg.hdrActive ? 0.14 : cfg.foliageNormalEnabled ? 0.16 : 0.12;
+      if (frondStructureChanged) frond.needsUpdate = true;
+
+      materials.setFoliageShaderParams(cfg.foliageSssStrength, cfg.hdrShaderBoost);
+    }
   }
 
   private applyLightingAndColorSpace(cfg: ResolvedRenderConfig): void {
@@ -672,13 +803,19 @@ export class PineRenderPipeline {
     rimLight.visible = cfg.rimLightIntensity > 0.001;
     this.scene.environmentIntensity = cfg.environmentIntensity;
 
+    // Keep camera far clip synchronized cleanly with preset view distance (never clips close-up trees)
+    const desiredFar = Math.max(420, cfg.geometry.viewDistanceMeters + 120);
+    if (Math.abs(this.camera.far - desiredFar) > 1) {
+      this.camera.far = desiredFar;
+      this.camera.updateProjectionMatrix();
+    }
+
     this.renderer.toneMapping =
       cfg.toneMapping === 'aces-filmic'
         ? THREE.ACESFilmicToneMapping
         : THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = cfg.toneMappingExposure;
 
-    // Wide color gamut Display-P3 when HDR is ON on capable displays (safely guarded on WebGL context)
     try {
       const gl = this.renderer.getContext() as WebGL2RenderingContext & {
         drawingBufferColorSpace?: string;
@@ -687,15 +824,19 @@ export class PineRenderPipeline {
         gl.drawingBufferColorSpace = cfg.useWideGamutP3 ? 'display-p3' : 'srgb';
       }
     } catch {
-      // Unsupported browser/driver — leave default sRGB drawing buffer
+      // Leave default sRGB drawing buffer
     }
   }
 
   /**
-   * Applies preset + HDR state immediately without regenerating any tree geometry.
+   * Applies preset + independent HDR state immediately with ZERO geometry regeneration.
+   * Optional `geometryPresetOverride` allows testing/running decoupled geometry LOD vs rendering tier.
    */
-  apply(preset: GraphicsPresetId, hdrRequested: boolean): ResolvedRenderConfig {
-    // Refresh dynamic DPR in case window moved between monitors
+  apply(
+    preset: GraphicsPresetId,
+    hdrRequested: boolean,
+    geometryPresetOverride?: GraphicsPresetId,
+  ): ResolvedRenderConfig {
     this.capabilities.devicePixelRatio = Math.max(1, window.devicePixelRatio || 1);
 
     const cfg = resolveRenderConfig(
@@ -704,25 +845,29 @@ export class PineRenderPipeline {
       this.viewportWidth,
       this.viewportHeight,
       this.capabilities,
+      geometryPresetOverride,
     );
 
-    // 1. Update internal WebGL drawing buffer resolution (preserve 100% CSS fill)
+    // 1. Switch pre-built Geometry LOD group visibility instantaneously (HDR never affects this!)
+    this.applyGeometryLodTier(cfg);
+
+    // 2. Update internal WebGL drawing buffer resolution
     this.renderer.setPixelRatio(cfg.effectivePixelRatio);
     this.renderer.setSize(this.viewportWidth, this.viewportHeight, false);
 
-    // 2. Shadows (OFF strictly in SD, progressively higher in HD/FHD/QHD/UHD)
+    // 3. Shadows (OFF strictly in SD; ON with progressive quality in HD/FHD/QHD/UHD)
     const shadowShaderChanged = this.applyShadowTier(cfg);
 
-    // 3. Textures & filtering tier
+    // 4. Textures & filtering tier
     this.applyTextureTier(cfg);
 
-    // 4. Lighting, tone mapping, and HDR wide gamut
+    // 5. Lighting, camera view distance, tone mapping, and HDR wide gamut
     this.applyLightingAndColorSpace(cfg);
 
-    // 5. Materials & custom foliage shader uniforms
+    // 6. Materials & live custom foliage shader uniforms
     this.applyMaterialAndShaderTier(cfg, shadowShaderChanged);
 
-    // 6. Managed EffectComposer (for AA, HDR HalfFloat pipeline, linear bloom, finish shader)
+    // 7. Managed EffectComposer (AA, FP16 HDR pipeline, linear bloom, finish shader)
     if (cfg.useComposer) {
       this.composerFailed = false;
       this.ensureComposer(cfg);
@@ -734,27 +879,49 @@ export class PineRenderPipeline {
     return cfg;
   }
 
+  /**
+   * Updates per-tree LOD tier (e.g., from DistanceLodController in open-world camera motion)
+   * without touching rendering settings or HDR.
+   */
+  setTreeLodTier(assetIndex: number, tier: GraphicsPresetId): boolean {
+    const asset = this.assets[assetIndex];
+    if (!asset || asset.activeTier === tier) return false;
+    asset.setActiveTier(tier);
+    if (this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+    return true;
+  }
+
   resize(width: number, height: number): void {
     this.viewportWidth = Math.max(1, width);
     this.viewportHeight = Math.max(1, height);
     if (this.currentConfig) {
-      this.apply(this.currentConfig.preset, this.currentConfig.hdrRequested);
+      this.apply(
+        this.currentConfig.preset,
+        this.currentConfig.hdrRequested,
+        this.currentConfig.geometry.lodTier !== this.currentConfig.preset
+          ? this.currentConfig.geometry.lodTier
+          : undefined,
+      );
     }
   }
 
   render(): void {
+    const t0 = performance.now();
     const cfg = this.currentConfig;
     if (cfg && cfg.useComposer && this.composer && !this.composerFailed) {
       try {
         this.composer.render();
+        this.lastRenderMs = Number((performance.now() - t0).toFixed(2));
         return;
       } catch {
-        // Graceful fallback to direct rendering on broken/constrained mobile drivers
         this.composerFailed = true;
         this.disposeComposer();
       }
     }
     this.renderer.render(this.scene, this.camera);
+    this.lastRenderMs = Number((performance.now() - t0).toFixed(2));
   }
 
   getSnapshot(): LiveRenderSnapshot {
@@ -770,11 +937,66 @@ export class PineRenderPipeline {
         ? 'HalfFloatType'
         : 'UnsignedByteType';
 
-    const { bark, frond } = this.pine.materials;
+    const refAsset = this.assets[0];
+    const activeTier = cfg.geometry.lodTier;
+    const isSd = activeTier === 'SD';
+    const isHd = activeTier === 'HD';
+    const activeBark = isSd
+      ? this.sharedMats.sdBark
+      : isHd
+        ? this.sharedMats.hdBark
+        : refAsset.source.materials.bark;
+    const activeFrond = isSd
+      ? this.sharedMats.sdFoliage
+      : isHd
+        ? this.sharedMats.hdFrond
+        : refAsset.source.materials.frond;
+
+    let activeTriangles = 0;
+    let activeDrawCalls = 0;
+    let estimatedActiveGeometryBytes = 0;
+    let estimatedPooledGeometryBytes = 0;
+    const perTreeLodTiers: Record<string, GraphicsPresetId> = {};
+
+    for (const asset of this.assets) {
+      perTreeLodTiers[asset.id] = asset.activeTier;
+      estimatedPooledGeometryBytes += asset.sourceGeometryBytes + asset.extraLodGeometryBytes;
+      if (asset.rootGroup.visible) {
+        const tm = asset.tiers[asset.activeTier].metrics;
+        activeTriangles += tm.totalTriangles;
+        activeDrawCalls += tm.drawCalls;
+        estimatedActiveGeometryBytes += tm.estimatedGeometryBytes;
+      }
+    }
+
+    // 6 procedural 512x512 RGBA mipmapped textures per source tree variant
+    const estimatedSourceTextureBytes = Math.round(this.assets.length * 6 * 512 * 512 * 4 * 1.333);
     const { keyLight, rimLight } = this.lights;
 
     return {
       preset: cfg.preset,
+      lodTier: cfg.geometry.lodTier,
+      foliageStyle: cfg.geometry.foliageStyle,
+      usesOriginalSourceGeometry: cfg.geometry.usesOriginalSourceGeometry,
+      activeTriangles,
+      activeDrawCalls,
+      perTreeLodTiers,
+      referenceLodMetrics: {
+        SD: { ...refAsset.tiers.SD.metrics },
+        HD: { ...refAsset.tiers.HD.metrics },
+        FHD: { ...refAsset.tiers.FHD.metrics },
+        QHD: { ...refAsset.tiers.QHD.metrics },
+        UHD: { ...refAsset.tiers.UHD.metrics },
+      },
+      estimatedActiveGeometryBytes,
+      estimatedPooledGeometryBytes,
+      estimatedSourceTextureBytes,
+      estimatedSharedLodTextureBytes: this.sharedMats.estimatedTextureBytes,
+      lightingQuality: cfg.lightingQuality,
+      ambientOcclusion: cfg.ambientOcclusion,
+      reflectionQuality: cfg.reflectionQuality,
+      viewDistanceMeters: cfg.geometry.viewDistanceMeters,
+      environmentDetail: cfg.geometry.environmentDetail,
       hdrRequested: cfg.hdrRequested,
       hdrActive: cfg.hdrActive,
       usingHalfFloatBuffer: bufferType === 'HalfFloatType',
@@ -788,18 +1010,20 @@ export class PineRenderPipeline {
       shadowMapSize: this.renderer.shadowMap.enabled ? keyLight.shadow.mapSize.x : 0,
       shadowMapType: shadowTypeLabel(this.renderer.shadowMap.enabled, this.renderer.shadowMap.type),
       keyLightCastShadow: keyLight.castShadow,
-      foliageCastShadow: this.pine.meshes.foliage.every((m) => m.castShadow),
+      foliageCastShadow: this.assets.every((a) =>
+        a.tiers[a.activeTier].foliage.every((m) => m.castShadow),
+      ),
       textureResolution: cfg.textureResolution,
       textureFilter: cfg.textureFilter,
       anisotropy: cfg.anisotropy,
-      barkNormalEnabled: bark.normalMap !== null,
-      barkRoughnessEnabled: bark.roughnessMap !== null,
-      barkNormalScale: Number(bark.normalScale.x.toFixed(2)),
-      foliageNormalEnabled: frond.normalMap !== null,
-      foliageRoughnessEnabled: frond.roughnessMap !== null,
-      foliageNormalScale: Number(frond.normalScale.x.toFixed(2)),
-      foliageAlphaTest: Number(frond.alphaTest.toFixed(2)),
-      foliageAlphaToCoverage: frond.alphaToCoverage,
+      barkNormalEnabled: activeBark.normalMap !== null,
+      barkRoughnessEnabled: activeBark.roughnessMap !== null,
+      barkNormalScale: activeBark.normalMap ? Number(activeBark.normalScale.x.toFixed(2)) : 0,
+      foliageNormalEnabled: activeFrond.normalMap !== null,
+      foliageRoughnessEnabled: activeFrond.roughnessMap !== null,
+      foliageNormalScale: activeFrond.normalMap ? Number(activeFrond.normalScale.x.toFixed(2)) : 0,
+      foliageAlphaTest: isSd ? 0 : Number(activeFrond.alphaTest.toFixed(2)),
+      foliageAlphaToCoverage: activeFrond.alphaToCoverage,
       foliageSssStrength: cfg.foliageSssStrength,
       msaaSamples: composerActive ? Math.max(0, this.composerSamples) : 0,
       fxaaEnabled: Boolean(composerActive && this.fxaaPass?.enabled),
@@ -820,7 +1044,15 @@ export class PineRenderPipeline {
           }
         ).drawingBufferColorSpace ?? 'srgb',
       ),
-      geometryUuids: [...this.pine.geometryUuids],
+      lastRenderMs: this.lastRenderMs,
+      rendererInfo: {
+        calls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
+      },
+      autoRecommendation: this.recommendPreset(),
+      geometryUuids: this.assets.flatMap((a) => a.allGeometryUuids),
       capabilities: { ...this.capabilities },
     };
   }
@@ -845,9 +1077,5 @@ export class PineRenderPipeline {
 
   dispose(): void {
     this.disposeComposer();
-    this.sdBarkMap?.dispose();
-    this.sdFrondMap?.dispose();
-    this.sdBarkMap = null;
-    this.sdFrondMap = null;
   }
 }

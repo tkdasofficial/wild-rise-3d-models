@@ -116,9 +116,12 @@ test('All five presets produce strictly progressive rendering quality metrics', 
   assert.equal(configs[0].msaaSamples, 0);
   assert.equal(configs[0].fxaaEnabled, false);
 
-  // QHD & UHD enable alphaToCoverage when MSAA is available
-  assert.equal(configs[3].foliageAlphaToCoverage, true);
-  assert.equal(configs[4].foliageAlphaToCoverage, true);
+  // QHD & UHD keep alphaToCoverage OFF to prevent correlated MSAA backdrop bleed on stacked thin needles
+  assert.equal(configs[3].foliageAlphaToCoverage, false);
+  assert.equal(configs[4].foliageAlphaToCoverage, false);
+  assert.ok(configs[3].msaaSamples >= 4);
+  assert.ok(configs[4].msaaSamples >= 4);
+  assert.equal(configs[4].fxaaEnabled, true);
 });
 
 test('HDR toggles independently across every preset without altering shadows or resolution', () => {
